@@ -271,6 +271,16 @@ function t(key, vars) {
   return s;
 }
 
+// Mirrors currentLang to the Rust side, so native dialogs it triggers on
+// its own (file pickers, error alerts from the native File menu) match
+// the toggle below instead of being stuck in whichever language they
+// were originally written in. Fire-and-forget: a failure here only means
+// a native dialog shows in the wrong language, never a reason to block
+// anything. Same fix as BookNojo's own `syncUiLangToRust`.
+function syncUiLangToRust() {
+  invoke("set_ui_lang", { lang: currentLang }).catch(() => {});
+}
+
 // Every static label that lives in the HTML (via data-i18n/data-i18n-placeholder)
 // rather than being built by a render function — run once at load and again
 // on every setLang().
@@ -315,6 +325,7 @@ function setLang(lang) {
   } catch {
     // Ignore — the choice just won't survive a relaunch.
   }
+  syncUiLangToRust();
   updateLangToggleUI();
   applyStaticLabels();
   renderTabs();
@@ -1677,6 +1688,7 @@ updateVersionBadge();
 restoreLayout();
 
 async function boot() {
+  syncUiLangToRust();
   const saved = loadSavedState();
   await loadCollection(saved?.path ?? null);
   if (saved) applySavedState(saved);

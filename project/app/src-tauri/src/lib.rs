@@ -23,6 +23,45 @@ const SUPPORTED_MUCP_VERSION: &str = "20.3.2";
 /// Update this by hand whenever a new release is tagged/published.
 const DISPLAY_VERSION: &str = "1.0.0b9";
 
+/// Current UI language ("fr" or "en"), mirrored from the frontend's own
+/// toggle (`app/src/app.js`'s `musicnojo_lang`, default "en") via
+/// `set_ui_lang`. Exists so native, Rust-triggered dialogs (file pickers,
+/// error alerts shown from native File-menu events) can match the app's
+/// language instead of being stuck in whatever language they were
+/// originally written in — same fix as BookNojo's own `UiLang`, applied
+/// here 30/11/2026. Defaults to "en", matching `app.js`'s own default,
+/// until the frontend's first call at boot.
+struct UiLang(std::sync::Mutex<String>);
+
+impl Default for UiLang {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new("en".to_string()))
+    }
+}
+
+#[tauri::command]
+fn set_ui_lang(state: tauri::State<UiLang>, lang: String) {
+    if lang == "fr" || lang == "en" {
+        *state.0.lock().unwrap() = lang;
+    }
+}
+
+fn ui_lang(app: &tauri::AppHandle) -> String {
+    app.state::<UiLang>().0.lock().unwrap().clone()
+}
+
+/// Picks the French or English variant of a literal string written
+/// directly in this file, based on the current `UiLang`. Deliberately
+/// doesn't reach into the shared `music_collector_export` crate's own
+/// error messages (used by `mc_add`'s CLI too, with no language-toggle
+/// concept) — see `open_import_collection_dialog`'s pre-check for how
+/// the one shared-crate message that used to leak through (the
+/// "destination already exists" case) is now intercepted before it
+/// gets there. Mirrors BookNojo's own `tr`.
+fn tr(lang: &str, fr: &str, en: &str) -> String {
+    if lang == "en" { en.to_string() } else { fr.to_string() }
+}
+
 /// Reads the Music Collector version that created a `.mucp` package,
 /// from its own `preferences.plist` (key `kPreferencesApplicationVersion`).
 /// Uses `plutil -extract ... raw` (a single key) rather than
@@ -155,9 +194,14 @@ fn list_albums(app: tauri::AppHandle, path: Option<String>) -> Result<AlbumsResp
 /// exists yet — shown every time, not just when it's actually empty.
 #[tauri::command]
 fn pick_collection(app: tauri::AppHandle) {
+    let lang = ui_lang(&app);
     app.dialog()
         .file()
-        .set_title("Open a MusicNojo collection (.mnj) — no .mnj yet? Use File > Import Collection… first")
+        .set_title(tr(
+            &lang,
+            "Ouvrir une collection MusicNojo (.mnj) — pas encore de .mnj ? Utilisez d'abord File > Import Collection…",
+            "Open a MusicNojo collection (.mnj) — no .mnj yet? Use File > Import Collection… first",
+        ))
         .add_filter("MusicNojo collection", &["mnj"])
         .pick_file(move |file| {
             let Some(file) = file else { return };
@@ -200,9 +244,14 @@ fn show_error_dialog(app: &tauri::AppHandle, title: &str, message: impl Into<Str
 /// is a one-shot copy, never a live link.
 fn open_import_collection_dialog(app: &tauri::AppHandle) {
     let app_handle = app.clone();
+    let lang = ui_lang(app);
     app.dialog()
         .file()
-        .set_title("Import a Music Collector collection (.mucp)")
+        .set_title(tr(
+            &lang,
+            "Importer une collection Music Collector (.mucp)",
+            "Import a Music Collector collection (.mucp)",
+        ))
         .add_filter("Music Collector collection", &["mucp"])
         .pick_file(move |file| {
             let Some(path) = file else { return };
@@ -213,11 +262,19 @@ fn open_import_collection_dialog(app: &tauri::AppHandle) {
                 Some(version) => {
                     show_error_dialog(
                         &app_handle,
-                        "Version non prise en charge",
-                        format!(
-                            "Cette collection a été créée avec Music Collector {version}. \
-                             Seule la version {SUPPORTED_MUCP_VERSION} est prise en charge \
-                             pour l'import — import annulé."
+                        &tr(&lang, "Version non prise en charge", "Unsupported version"),
+                        tr(
+                            &lang,
+                            &format!(
+                                "Cette collection a été créée avec Music Collector {version}. \
+                                 Seule la version {SUPPORTED_MUCP_VERSION} est prise en charge \
+                                 pour l'import — import annulé."
+                            ),
+                            &format!(
+                                "This collection was created with Music Collector {version}. \
+                                 Only version {SUPPORTED_MUCP_VERSION} is supported for import \
+                                 — import cancelled."
+                            ),
                         ),
                     );
                     return;
@@ -225,9 +282,14 @@ fn open_import_collection_dialog(app: &tauri::AppHandle) {
                 None => {
                     show_error_dialog(
                         &app_handle,
-                        "Version non vérifiable",
-                        "Impossible de déterminer la version de Music Collector utilisée \
-                         pour cette collection — import annulé par précaution.",
+                        &tr(&lang, "Version non vérifiable", "Version could not be verified"),
+                        tr(
+                            &lang,
+                            "Impossible de déterminer la version de Music Collector utilisée \
+                             pour cette collection — import annulé par précaution.",
+                            "Could not determine which Music Collector version created this \
+                             collection — import cancelled as a precaution.",
+                        ),
                     );
                     return;
                 }
@@ -236,10 +298,49 @@ fn open_import_collection_dialog(app: &tauri::AppHandle) {
             let dest = match music_collector_export::default_mnj_destination(source) {
                 Ok(dest) => dest,
                 Err(e) => {
-                    show_error_dialog(&app_handle, "Import impossible", format!("{e:#}"));
+                    show_error_dialog(
+                        &app_handle,
+                        &tr(&lang, "Import impossible", "Import failed"),
+                        format!("{e:#}"),
+                    );
                     return;
                 }
             };
+
+            // Pre-checked here, same as `mc_add import`'s CLI — the shared
+            // `import_collection_to` only has a French-only safety-net
+            // message for this case, with no notion of the frontend's
+            // language toggle. Checking first lets this dialog show the
+            // real bilingual explanation instead. Mirrors BookNojo's own
+            // fix for the same gap.
+            if dest.exists() {
+                show_error_dialog(
+                    &app_handle,
+                    &tr(&lang, "Import impossible", "Import failed"),
+                    tr(
+                        &lang,
+                        &format!(
+                            "{} existe déjà — l'import ne sert qu'à amorcer une nouvelle base, \
+                             une seule fois, pour ne jamais en écraser une existante. Pour \
+                             refaire un import à cet emplacement : quittez MusicNojo, renommez \
+                             ou déplacez ce dossier, puis relancez File > Import Collection… \
+                             (ou, pour une collection distincte en plus de celle-ci, choisissez \
+                             un fichier source .mucp portant un autre nom).",
+                            dest.display()
+                        ),
+                        &format!(
+                            "{} already exists — import only ever bootstraps a brand-new \
+                             database, once, never to overwrite an existing one. To re-import \
+                             at this location: quit MusicNojo, rename or move this folder, then \
+                             redo File > Import Collection… (or, for a separate collection \
+                             alongside this one, pick a source .mucp file with a different \
+                             name).",
+                            dest.display()
+                        ),
+                    ),
+                );
+                return;
+            }
 
             match music_collector_export::import_collection_to(source, &dest) {
                 Ok(outcome) => {
@@ -252,7 +353,11 @@ fn open_import_collection_dialog(app: &tauri::AppHandle) {
                     );
                 }
                 Err(e) => {
-                    show_error_dialog(&app_handle, "Import impossible", format!("{e:#}"));
+                    show_error_dialog(
+                        &app_handle,
+                        &tr(&lang, "Import impossible", "Import failed"),
+                        format!("{e:#}"),
+                    );
                 }
             }
         });
@@ -271,9 +376,10 @@ fn open_import_collection_dialog(app: &tauri::AppHandle) {
 /// error string Tauri's IPC can carry.
 #[tauri::command]
 fn pick_and_set_cover(app: tauri::AppHandle, path: String, id: i64) {
+    let lang = ui_lang(&app);
     app.dialog()
         .file()
-        .set_title("Choose a cover image")
+        .set_title(tr(&lang, "Choisir une image de jaquette", "Choose a cover image"))
         .add_filter("Image", &["jpg", "jpeg", "png", "gif", "bmp"])
         .pick_file(move |file| {
             let Some(file) = file else { return };
@@ -297,9 +403,10 @@ fn pick_and_set_cover(app: tauri::AppHandle, path: String, id: i64) {
 /// Mirrors BookNojo's `pick_cover_for_new_book`.
 #[tauri::command]
 fn pick_cover_for_new_album(app: tauri::AppHandle) {
+    let lang = ui_lang(&app);
     app.dialog()
         .file()
-        .set_title("Choose a cover image")
+        .set_title(tr(&lang, "Choisir une image de jaquette", "Choose a cover image"))
         .add_filter("Image", &["jpg", "jpeg", "png", "gif", "bmp"])
         .pick_file(move |file| {
             let Some(file) = file else { return };
@@ -729,6 +836,7 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(UiLang::default())
         .invoke_handler(tauri::generate_handler![
             app_version,
             list_albums,
@@ -741,6 +849,7 @@ pub fn run() {
             add_album,
             edit_album,
             delete_album,
+            set_ui_lang,
         ])
         .setup(|app| {
             let menu = build_menu(app.handle())?;
