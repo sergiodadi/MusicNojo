@@ -5,6 +5,12 @@
 History of **versions published on GitHub**, one entry per
 tag/release — same convention as [BookNojo's CHANGELOG.md](https://github.com/sergiodadi/BookNojo/blob/main/CHANGELOG.md).
 
+## [v1.0.1] - 2026-11-30
+
+- Native dialogs (file pickers, the "Import Collection" version/
+  destination checks) now follow the interface's EN/FR language toggle
+  instead of always showing in French.
+
 ## [v1.0.0] - 2026-11-26
 
 **First stable release** — MusicNojo exits beta (previous releases were
