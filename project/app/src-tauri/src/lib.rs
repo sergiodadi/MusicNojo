@@ -21,7 +21,7 @@ const SUPPORTED_MUCP_VERSION: &str = "20.3.2";
 /// every single internal commit, while this tracks the latest published
 /// `.dmg` release tag instead, which is what the user actually downloaded.
 /// Update this by hand whenever a new release is tagged/published.
-const DISPLAY_VERSION: &str = "1.0.1";
+const DISPLAY_VERSION: &str = "1.0.2";
 
 /// Current UI language ("fr" or "en"), mirrored from the frontend's own
 /// toggle (`app/src/app.js`'s `musicnojo_lang`, default "en") via
@@ -87,11 +87,32 @@ fn mucp_version(mucp_dir: &Path) -> Option<String> {
     Some(version.trim().to_string())
 }
 
-/// Path to the bundled fictional sample-collection, used when the user
-/// hasn't opened a real collection yet.
-fn sample_collection_path() -> std::path::PathBuf {
+/// Absolute path to the bundled fictional sample collection on the
+/// developer's own machine (`cargo tauri dev`, `cargo test`) — see
+/// `sample_collection_path` for why production code doesn't just use
+/// this directly.
+fn dev_sample_collection_path() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../sample-collection/MyCollection.mucp")
+}
+
+/// Path to the bundled fictional sample-collection, used when the user
+/// hasn't opened a real collection yet. In the real, installed app this is
+/// a Tauri resource bundled alongside the binary (declared in
+/// `tauri.conf.json`'s `bundle.resources`), resolved at runtime via
+/// `BaseDirectory::Resource` — **not** a path baked in at compile time via
+/// `CARGO_MANIFEST_DIR`, which only ever resolved correctly on whichever
+/// machine built the `.dmg` (the bug this function used to have: found
+/// 13/12/2026, after MusicNojo had already been publicly distributed).
+/// Falls back to the dev-tree path when the resource isn't present
+/// (`cargo tauri dev` doesn't always copy resources, and unit tests have
+/// no real resource directory at all).
+fn sample_collection_path<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> std::path::PathBuf {
+    app.path()
+        .resolve("sample-collection/MyCollection.mucp", tauri::path::BaseDirectory::Resource)
+        .ok()
+        .filter(|p| p.exists())
+        .unwrap_or_else(dev_sample_collection_path)
 }
 
 #[derive(serde::Serialize)]
@@ -137,10 +158,13 @@ fn grant_asset_scope_for_collection<R: tauri::Runtime>(app: &tauri::AppHandle<R>
 /// check (found this: covers never rendered from the default
 /// collection, with no error anywhere — a blocked asset load doesn't
 /// throw in the frontend, it just never resolves the <img>).
-fn resolve_collection_path(path: Option<String>) -> std::path::PathBuf {
+fn resolve_collection_path<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    path: Option<String>,
+) -> std::path::PathBuf {
     let resolved = path
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(sample_collection_path);
+        .unwrap_or_else(|| sample_collection_path(app));
     resolved.canonicalize().unwrap_or(resolved)
 }
 
@@ -155,7 +179,7 @@ fn app_version() -> String {
 
 #[tauri::command]
 fn list_albums(app: tauri::AppHandle, path: Option<String>) -> Result<AlbumsResponse, String> {
-    let path = resolve_collection_path(path);
+    let path = resolve_collection_path(&app, path);
     let db_path = resolve_db_path(&path);
     grant_asset_scope_for_collection(&app, &db_path);
 
@@ -563,7 +587,7 @@ mod tests {
     /// sample-collection loads through.
     #[test]
     fn mucp_version_is_none_without_a_preferences_plist() {
-        assert_eq!(mucp_version(&sample_collection_path()), None);
+        assert_eq!(mucp_version(&dev_sample_collection_path()), None);
     }
 
     /// `default_mnj_destination` reads the global `HOME` env var — any
@@ -653,9 +677,10 @@ mod tests {
     /// avoid mutating a tracked fixture from a test run.
     #[test]
     fn list_albums_with_no_path_returns_a_usable_path() {
-        let resolved = resolve_collection_path(None);
+        let app = tauri::test::mock_app();
+        let resolved = resolve_collection_path(app.handle(), None);
         assert!(resolved.exists());
-        assert_eq!(resolved, sample_collection_path().canonicalize().unwrap());
+        assert_eq!(resolved, dev_sample_collection_path().canonicalize().unwrap());
         // No leftover ".." segments — see resolve_collection_path's doc
         // comment for why this specifically matters (asset-protocol
         // scope matching, not just cosmetic).
